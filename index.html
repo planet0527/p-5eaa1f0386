@@ -16,11 +16,16 @@
    PICTURE: 仕上がったMIXの大きな波形とコード、ラウドネスの大きな数字
    COLOUR and TYPE: 深いコーラル赤の帯 + 白地 + 黄色のアクセント / M PLUS Rounded 1c + Noto Sans JP
    LAYOUT: 4ステップ。素材→おまかせ→聴いて調整（かんたん / 細かく）→保存 */
+:root{--bg:#ffffff;--ink:#1d1a24;--mute:#655f71;--red:#d92b52;--panel:#fff2f4;--line:#eedde2;--yel:#ffc933;--card:#ffffff;--wave:#d92b52;--wave2:#f4b6c3;--ok:#18794e}
+@media(prefers-color-scheme:dark){:root{--bg:#15121b;--ink:#f2eef7;--mute:#a9a2b6;--red:#c42349;--panel:#221c2a;--line:#362d3f;--card:#1b1722;--wave:#ff6b88;--wave2:#5e3446;--ok:#4cc38a}}
+@supports (color:light-dark(#000,#fff)){
 :root{color-scheme:light dark;
 --bg:light-dark(#ffffff,#15121b);--ink:light-dark(#1d1a24,#f2eef7);--mute:light-dark(#655f71,#a9a2b6);
 --red:light-dark(#d92b52,#c42349);--panel:light-dark(#fff2f4,#221c2a);--line:light-dark(#eedde2,#362d3f);
 --yel:#ffc933;--card:light-dark(#ffffff,#1b1722);--wave:light-dark(#d92b52,#ff6b88);--wave2:light-dark(#f4b6c3,#5e3446);--ok:light-dark(#18794e,#4cc38a)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+}
+body.running .slot,body.running .multi{opacity:.6;pointer-events:none}
 *{box-sizing:border-box;min-width:0}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Noto Sans JP",system-ui,sans-serif;overflow-x:clip}
 h1,h2,.num,.rd{font-family:"M PLUS Rounded 1c","Noto Sans JP",sans-serif}
@@ -257,7 +262,8 @@ async function decode(file){
   const ctx=new OfflineAudioContext(1,1,SR);
   return await ctx.decodeAudioData(ab);
 }
-function toMono(b){const n=b.length,m=new Float32Array(n);for(let c=0;c<b.numberOfChannels;c++){const d=b.getChannelData(c);for(let i=0;i<n;i++)m[i]+=d[i]/b.numberOfChannels}return m}
+function monoInfo(b){if(b.numberOfChannels<2)return{anti:false};const L=b.getChannelData(0),R=b.getChannelData(1);let s=0,e=0;for(let i=0;i<L.length;i+=7){const m=L[i]+R[i];s+=m*m;e+=L[i]*L[i]+R[i]*R[i]}return{anti:e>0&&s<.3*e}}
+function toMono(b){if(b.numberOfChannels>1&&monoInfo(b).anti)return b.getChannelData(0).slice();const n=b.length,m=new Float32Array(n);for(let c=0;c<b.numberOfChannels;c++){const d=b.getChannelData(c);for(let i=0;i<n;i++)m[i]+=d[i]/b.numberOfChannels}return m}
 function toStereo(b){const L=b.getChannelData(0).slice();const R=b.numberOfChannels>1?b.getChannelData(1).slice():L.slice();return[L,R]}
 function peakOf(chs){let p=0;for(const c of chs)for(let i=0;i<c.length;i++){const a=Math.abs(c[i]);if(a>p)p=a}return p}
 
@@ -375,6 +381,7 @@ function pearson(a,b){const n=a.length;let ma=0,mb=0;for(let i=0;i<n;i++){ma+=a[
 function detectKey(fr){
   const tot=new Float32Array(12);for(const f of fr){const s=f.c.reduce((a,b)=>a+b,0)+1e-9;for(let i=0;i<12;i++)tot[i]+=f.c[i]/s}
   let best={r:-2};for(let t=0;t<12;t++)for(const md of['maj','min']){const p=KP[md].map((_,pc)=>KP[md][(pc-t+12)%12]);const r=pearson(tot,p);if(r>best.r)best={r,tonic:t,mode:md}}
+  if(best.tonic===undefined)return keyObj(0,'maj',0);
   return keyObj(best.tonic,best.mode,best.r);
 }
 function keyObj(tonic,mode,r){const rel=mode==='maj'?tonic:(tonic+3)%12;return{tonic,mode,r,scale:MAJ.map(s=>(s+rel)%12),name:NOTE[tonic]+(mode==='maj'?'メジャー':'マイナー')}}
@@ -498,12 +505,12 @@ function psola(x,f0,shift){
   for(let i=0;i<N;i++)out[i]/=Math.max(ws[i],.3);
   return out;
 }
-function frameEnv(g,N,ms){const out=new Float32Array(N),nf=g.length,a=Math.exp(-1/(SR*ms/1000));let v=0;for(let s=0;s<N;s++){v=a*v+(1-a)*g[frameAt(s,nf)];out[s]=v}return out}
+function frameEnv(g,N,ms){if(!g.length)return new Float32Array(N).fill(1);const out=new Float32Array(N),nf=g.length,a=Math.exp(-1/(SR*ms/1000));let v=0;for(let s=0;s<N;s++){v=a*v+(1-a)*g[frameAt(s,nf)];out[s]=v}return out}
 
 /* ---------- analysis ---------- */
 async function analyzeVoice(mono){
   const L0=await lufs([mono],-60);
-  const trim=amp(-23-L0);
+  const trim=amp(Math.min(30,-23-L0));
   const x=mono.map(v=>v*trim);
   const bk=blocksDb(x),act=bk.filter(v=>v>-48);
   const p90=pct(act,.9),noise=pct(bk,.1);
@@ -657,19 +664,19 @@ function step(n){$$('#steps li').forEach((li,i)=>{li.classList.toggle('on',i===n
 
 /* ---------- analysis ---------- */
 async function analyze(){
-  const inst=S.files.inst,voc=S.files.vocal,T=8;
+  const inst=S.src.inst,voc=S.src.vocal,T=8;
   prog(1/T,'オケの音量とテンポを測っています…');await tick();
-  const iSt=toStereo(inst),iL=await lufs(iSt),iPk=dB(peakOf(iSt)),iMono=toMono(inst),tempo=detectBPM(iMono);
+  const iSt=toStereo(inst),iL=await lufs(iSt);if(iL<-60)throw new Error('オケがほぼ無音です');const iPk=dB(peakOf(iSt)),iMono=toMono(inst),tempo=detectBPM(iMono);
   const grid=beatGrid(onsetEnv(iMono),tempo.bpm,inst.duration);
   prog(2/T,'キーとコードを読み取っています…');await tick();
   const fr=await W('chroma',await down12(iMono),12000),key0=detectKey(fr);let chords=detectChords(fr,grid.beats,key0);
   const key=chordKey(chords.segs,key0);if(key.tonic!==key0.tonic||key.mode!==key0.mode)chords=detectChords(fr,grid.beats,key);
   prog(3/T,'ボーカルの声質を調べています…');await tick();
-  const vm=toMono(voc),v=await analyzeVoice(vm);
+  const vm=toMono(voc),v=await analyzeVoice(vm);if(v.L0<-55)throw new Error('ボーカルがほぼ無音か、とても小さい雑音だけです');
   prog(4/T,'歌の音程を読み取っています…');await tick();
   const vhp=(await renderChain(mkBuf([vm.map(s=>s*v.trim)]),1,(ctx,src)=>{const a=bq(ctx,'highpass',75,.54),b=bq(ctx,'highpass',75,1.31);src.connect(a);a.connect(b);return b})).getChannelData(0);
   const f0=await W('yin',await down12(vhp),v.p90-30);
-  let h=null;if(S.files.harm)h=await analyzeVoice(toMono(S.files.harm));
+  let h=null;if(S.src.harm)h=await analyzeVoice(toMono(S.src.harm));
   const form=songForm(iMono,grid.beats,chords.phase,chords.path,f0);
   const sabi=form.hasSabi?{bars:form.bars,on:form.barName.map(n=>n==='サビ')}:sabiBars(iMono,grid.beats,chords.phase);
   const vf=[];for(const q of f0)if(q>0)vf.push(69+12*Math.log2(q/440));vf.sort((a,b)=>a-b);
@@ -798,9 +805,9 @@ async function stems(level,onStep){
   }
   onStep&&onStep('声の音色とまとまりを整えています…');await tick();
   S.v1=await voiceChain(S.tuned,an.v,P,false);
-  S.h1=S.files.harm?await voiceChain(S.files.harm,an.h,P,true):null;
+  S.h1=S.src.harm?await voiceChain(S.src.harm,an.h,P,true):null;
   S.ah1=[];for(const h of S.ahRaw)if(h.frames>10)S.ah1.push({dir:h.dir,...await voiceChain(h.x,an.v,P,true)});
-  S.stemAB={inst:S.files.inst,voc:mkBuf([S.v1.x]),hf:S.h1?mkBuf([S.h1.x]):null,ah:S.ah1.map(h=>mkBuf([h.x]))};
+  S.stemAB={inst:S.src.inst,voc:mkBuf([S.v1.x]),hf:S.h1?mkBuf([S.h1.x]):null,ah:S.ah1.map(h=>mkBuf([h.x]))};
   S.curves=null;
 }
 
@@ -866,7 +873,7 @@ async function master(chs,target){
   return{out:r.out,L:L2,pk:dB(peakOf(r.out)),tp:r.tp,red:r.red,g};
 }
 async function rawStage(target){
-  const off=S.P.offsetMs/1000,inst=S.files.inst,voc=S.files.vocal,harm=S.files.harm;
+  const off=S.P.offsetMs/1000,inst=S.src.inst,voc=S.src.vocal,harm=S.src.harm;
   const len=Math.max(inst.length,Math.round(Math.max(0,off)*SR)+voc.length)+SR;
   const ctx=new OfflineAudioContext(2,len,SR);
   const add=(b,o)=>{const s=ctx.createBufferSource();s.buffer=b;s.connect(ctx.destination);if(o>=0)s.start(o);else s.start(0,-o)};
@@ -890,7 +897,7 @@ async function refreshFinal(){
 let qLevel=null,qTimer=null,busy=false;
 function request(level,delay){qLevel=qLevel===null?level:Math.min(qLevel,level);S.dirty=true;clearTimeout(qTimer);qTimer=setTimeout(runQueue,delay)}
 async function runQueue(){
-  if(busy){clearTimeout(qTimer);qTimer=setTimeout(runQueue,300);return}
+  if(busy||S.running){clearTimeout(qTimer);if(!S.running)qTimer=setTimeout(runQueue,300);return}
   if(qLevel===null)return;const lv=qLevel;qLevel=null;busy=true;$('#busy').hidden=false;
   try{
     if(lv<=1){$('#busy').textContent='声を作り直し中…';await stems(lv);if(playing){const p=cur();stop();P_pos=p;play()}}
@@ -899,19 +906,24 @@ async function runQueue(){
   busy=false;if(qLevel===null)$('#busy').hidden=true;
 }
 function changed(lv){
+  if(S.running||!S.src)return;
   if(lv===2){if(live&&live.apply)live.apply(S.P);if(S.mg)S.mg.gain.setTargetAtTime(liveGain(),actx.currentTime,.05);request(2,900)}
   else request(lv,350);
   syncControls();
 }
 async function ensureFresh(){
   if(qLevel!==null){clearTimeout(qTimer);await runQueue()}
-  while(busy)await new Promise(r=>setTimeout(r,200));
+  while(busy||S.running)await new Promise(r=>setTimeout(r,200));
 }
 
 /* ---------- main flow ---------- */
 async function runAll(){
-  if(!S.files.vocal||!S.files.inst)return;
+  if(!S.files.vocal||!S.files.inst||S.running)return;
+  S.running=true;document.body.classList.add('running');
   $('#run').disabled=true;$('#demo').disabled=true;if(playing)stop();P_pos=0;step(1);
+  clearTimeout(qTimer);qLevel=null;while(busy)await new Promise(r=>setTimeout(r,150));
+  const KEEP=['an','P','auto','src','srcNames','tuned','tune','v1','h1','ah1','ahRaw','stemAB','curves','notes','phrases','harmStats','breaths','gapSec','mix','raw','rawKey','mixAB','rawAB','peaks','mGain','mixTarget','finalP'],bak={};KEEP.forEach(k=>bak[k]=S[k]);
+  S.src={...S.files};S.srcNames={...S.names};
   try{
     S.lat=await compLatency();
     S.an=await analyze();S.P=autoParams(S.an);S.auto={...S.P};S.rawKey=null;S.tuned=null;
@@ -922,7 +934,8 @@ async function runAll(){
     prog(null);$('#empty').hidden=true;$('#result').hidden=false;step(2);drawWave();
     status('できあがり。再生して、気になる所だけ動かしてみてください。');
     $('#result').scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth',block:'start'});
-  }catch(e){console.error(e);prog(null);step(0);status('処理に失敗しました（'+e.message+'）。別の形式（WAV）で試すか、ページを再読み込みしてください。')}
+  }catch(e){console.error(e);prog(null);KEEP.forEach(k=>S[k]=bak[k]);if(S.mix){buildControls();renderResult();drawWave();step(2)}else step(0);status((S.mix?'作り直せませんでした（前の結果はそのまま残しています）。':'')+(/無音|雑音/.test(e.message)?e.message+'。ファイルを確認してください。':'処理に失敗しました（'+e.message+'）。別の形式（WAV）で試すか、ページを再読み込みしてください。'))}
+  S.running=false;document.body.classList.remove('running');clearTimeout(qTimer);qLevel=null;$('#busy').hidden=true;
   $('#run').disabled=!(S.files.vocal&&S.files.inst);$('#demo').disabled=false;
 }
 
@@ -975,7 +988,7 @@ function renderResult(){
 function buildControls(){
   $('#styles').innerHTML=Object.entries(STYLES).map(([k,s])=>`<button data-s="${k}" aria-pressed="false">${s.name}</button>`).join('');
   const kh=k=>`<div class="ctl"><label for="k-${k.k}">${k.l}</label><input type="range" id="k-${k.k}" data-k="${k.k}" min="${k.min}" max="${k.max}" step="${k.step}"><output id="o-${k.k}"></output></div>`;
-  const vis=KNOBS.filter(k=>!k.harm||S.files.harm);
+  const vis=KNOBS.filter(k=>!k.harm||S.src.harm);
   $('#knobsA').innerHTML=vis.filter(k=>k.c==='A').map(kh).join('');$('#knobsB').innerHTML=vis.filter(k=>k.c==='B').map(kh).join('');
   $('#key').innerHTML=NOTE.flatMap((n,i)=>[`<option value="${i*2}">${n}メジャー</option>`,`<option value="${i*2+1}">${n}マイナー</option>`]).join('');
   syncControls();
@@ -1009,16 +1022,19 @@ $('#reset').addEventListener('click',()=>{const old=S.P;S.P={...S.auto,target:ol
 /* ---------- files ---------- */
 const ROLE=[['harm',/(hamo|ハモ|harm|cho(rus)?|コーラス)/i],['inst',/(off|inst|karaoke|カラオケ|オケ|伴奏|bgm|backing|track)/i],['vocal',/(vo(cal)?|ボーカル|歌|main|メイン|lead)/i]];
 function guessRole(name,taken){for(const[k,re]of ROLE)if(re.test(name)&&!taken.has(k))return k;for(const k of['vocal','inst','harm'])if(!taken.has(k))return k;return null}
+const tok={};
 async function setFile(k,file){
-  const slot=$('#s-'+k),fn=slot.querySelector('.fn');fn.textContent='読み込み中…';
+  if(S.running){status('おまかせMIXの処理中は素材を入れ替えられません。終わってからもう一度どうぞ。');return}
+  const slot=$('#s-'+k),fn=slot.querySelector('.fn'),my=tok[k]={};fn.textContent='読み込み中…';
   try{
     if(file.size>400*1048576)throw new Error('big');
-    const b=await decode(file);S.files[k]=b;S.names[k]=file.name;slot.classList.add('ok');fn.textContent=file.name+'（'+fmtT(b.duration)+'）';
-  }catch(e){delete S.files[k];slot.classList.remove('ok');fn.textContent=e.message==='big'?'ファイルが大きすぎます（400MBまで）':'読み込めませんでした。WAVかMP3で試してください'}
+    const b=await decode(file);if(tok[k]!==my)return;if(b.duration>900)throw new Error('long');if(b.duration<.3)throw new Error('short');S.files[k]=b;S.names[k]=file.name;slot.classList.add('ok');fn.textContent=file.name+'（'+fmtT(b.duration)+'）';
+  }catch(e){if(tok[k]!==my)return;delete S.files[k];slot.classList.remove('ok');fn.textContent=e.message==='big'?'ファイルが大きすぎます（400MBまで）':e.message==='long'?'長すぎます（15分まで）':e.message==='short'?'短すぎます（0.3秒以上）':'読み込めませんでした。WAVかMP3で試してください'}
   afterFiles();
 }
-function clearFile(k){delete S.files[k];delete S.names[k];const s=$('#s-'+k);s.classList.remove('ok');s.querySelector('input').value='';s.querySelector('.fn').textContent='ここにドロップ / タップして選択';afterFiles()}
-function afterFiles(){const ok=!!(S.files.vocal&&S.files.inst);$('#run').disabled=!ok;checkMaterials()}
+function clearFile(k){if(S.running)return;tok[k]={};delete S.files[k];delete S.names[k];const s=$('#s-'+k);s.classList.remove('ok');s.querySelector('input').value='';s.querySelector('.fn').textContent='ここにドロップ / タップして選択';afterFiles()}
+function afterFiles(){const ok=!!(S.files.vocal&&S.files.inst);$('#run').disabled=!ok||S.running;checkMaterials();
+  if(S.src&&['vocal','inst','harm'].some(k=>S.files[k]!==S.src[k]))status('素材が変わりました。「おまかせMIXする」を押すと新しい素材で作り直します（今の結果は前の素材のままです）。')}
 async function addMany(list){
   const taken=new Set(Object.keys(S.files)),files=[...list].filter(f=>/^audio\//.test(f.type)||/\.(wav|mp3|m4a|aac|flac|ogg)$/i.test(f.name)).slice(0,3);
   const fresh=new Set();const jobs=[];
@@ -1031,12 +1047,16 @@ function checkMaterials(){
   if(v&&i){const d=Math.abs(v.duration-i.duration);out.push(d>2?['warn',`ボーカルとオケの長さが ${d.toFixed(1)} 秒ちがいます。両方を曲の頭から書き出すと、ずれません。`]:['ok','ボーカルとオケの長さはそろっています。'])}
   if(v){let pk=0,clip=0,s=0;const m=v.getChannelData(0);for(let j=0;j<m.length;j+=2){const a=Math.abs(m[j]);if(a>pk)pk=a;if(a>.995)clip++;s+=a*a}
     const rms=dB(Math.sqrt(s/(m.length/2)));
-    if(clip>20)out.push(['warn','ボーカルに音割れ（クリップ）があります。録り直せるなら、録音レベルを少し下げると仕上がりが良くなります。']);
+    if(rms<-60)out.push(['warn','ボーカルがほぼ無音です。正しいファイルか確認してください。']);
+    else if(clip>20)out.push(['warn','ボーカルに音割れ（クリップ）があります。録り直せるなら、録音レベルを少し下げると仕上がりが良くなります。']);
     else if(pk<amp(-30)||rms<-50)out.push(['warn','ボーカルがかなり小さめです。自動で持ち上げますが、雑音も一緒に大きくなります。']);
     else out.push(['ok','ボーカルの録音レベルは問題ありません。']);
-    if(v.numberOfChannels>1){const L=v.getChannelData(0),R=v.getChannelData(1);let df=0,e=0;for(let j=0;j<L.length;j+=97){df+=(L[j]-R[j])**2;e+=L[j]**2}if(df>e*.1)out.push(['info','ボーカルがステレオでした。左右を混ぜて真ん中に置きます。'])}}
+    if(v.numberOfChannels>1){const L=v.getChannelData(0),R=v.getChannelData(1);let df=0,e=0;for(let j=0;j<L.length;j+=97){df+=(L[j]-R[j])**2;e+=L[j]**2}
+      if(monoInfo(v).anti)out.push(['warn','ボーカルの左右が逆位相（打ち消し合う状態）でした。混ぜると声が消えるので、左チャンネルだけを使います。']);
+      else if(df>e*.1)out.push(['info','ボーカルがステレオでした。左右を混ぜて真ん中に置きます。'])}}
   const longest=Math.max(v?v.duration:0,i?i.duration:0);
   if(longest>420)out.push(['info',`長い曲（${fmtT(longest)}）なので、おまかせMIXに1分ほどかかります。`]);
+  if(i){let s=0;const m=i.getChannelData(0);for(let j=0;j<m.length;j+=5)s+=m[j]*m[j];if(10*Math.log10(s/(m.length/5)+1e-20)<-60)out.push(['warn','オケがほぼ無音です。正しいファイルか確認してください。'])}
   if(v&&!i)out.push(['info','オケ（歌なしの伴奏）も入れてください。']);
   if(i&&!v)out.push(['info','ボーカル（自分の歌だけの音）も入れてください。']);
   ul.innerHTML=out.map(([c,t])=>`<li class="${c}">${esc(t)}</li>`).join('');ul.hidden=false;
@@ -1131,7 +1151,8 @@ if(prefs.fmt)$('#fmt').value=prefs.fmt;if(prefs.stem)$('#stem').checked=true;
 $('#fmt').addEventListener('change',savePrefs);$('#stem').addEventListener('change',savePrefs);
 function memo(){
   const P=S.finalP,an=S.an,m=S.mix,fmt=$('#fmt').selectedOptions[0].textContent;
-  return['おまかせ歌ってみたMIX 設定メモ','','ボーカル: '+(S.names.vocal||''),'オケ: '+(S.names.inst||''),S.names.harm?'ハモリ: '+S.names.harm:'',
+  const nm=S.srcNames||{};
+  return['おまかせ歌ってみたMIX 設定メモ','','ボーカル: '+(nm.vocal||''),'オケ: '+(nm.inst||''),nm.harm?'ハモリ: '+nm.harm:'',
     '','形式: '+fmt,'雰囲気: '+STYLES[P.style].name,'キー: '+curKey(P).name,'テンポ: '+P.bpm+' BPM','声の大きさ: '+fmtDb(P.vocalDb)+' dB','リバーブ: '+P.reverb+'%','ディレイ: '+P.delay+'%',
     '明るさ: '+fmtDb(P.bright)+' dB','声のまとまり: '+P.comp+'%','サ行の抑え: '+P.deess+'%','声のタイミング: '+P.offsetMs+' ms',
     'ピッチ補正: '+P.tuneAmt+'%（速さ '+P.tuneSpeed+'%）','自動ハモリ: '+({off:'なし',up:'上ハモ',down:'下ハモ',both:'上下'}[P.harmMode])+(P.harmMode!=='off'?'（'+(P.harmRange==='sabi'?'サビだけ':'全体')+'）':''),
@@ -1146,7 +1167,7 @@ $('#save').addEventListener('click',async()=>{
     if(qLevel!==null||busy){msg.textContent='最新の調整を反映しています…';await ensureFresh()}
     const[rate,bits]=$('#fmt').value.split('-').map(Number);
     msg.textContent='ファイルを作っています…';await tick();
-    const base=((S.names.vocal||'mix').replace(/\.[^.]+$/,'').replace(/[\\/:*?"<>|]/g,'_').slice(0,60))||'mix';
+    const base=(((S.srcNames||{}).vocal||'mix').replace(/\.[^.]+$/,'').replace(/[\\/:*?"<>|]/g,'_').slice(0,60))||'mix';
     let mixOut=S.mix.out;if(rate!==SR)mixOut=(await W('resample',mixOut,rate)).map(c=>c.map(v=>clamp(v,-.891,.891)));
     const files=[{name:base+'_omakase_mix.wav',data:wav(mixOut,bits,rate)},{name:'設定メモ.txt',data:new TextEncoder().encode(memo())}];
     if($('#stem').checked){const P=S.finalP,g=amp(-20+STYLES[P.style].rel+P.vocalDb-S.v1.L)*S.mGain;let st=[S.v1.x.map(v=>clamp(v*g,-.95,.95))];if(rate!==SR)st=await W('resample',st,rate);files.push({name:base+'_vocal_processed.wav',data:wav(st,bits,rate)})}
