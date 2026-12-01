@@ -373,7 +373,7 @@ function chroma(x,rate){
       pk.push([f,Math.sqrt(mg[k]),((rn%12)+12)%12])}
     for(const p of pk){let w=p[1];const f=p[0];
       for(const q of pk){if(q[0]>=f*.95)break;const h=f/q[0],hr=Math.round(h);if(hr>=2&&hr<=6&&Math.abs(1200*Math.log2(h/hr))<35&&q[1]>=.5*p[1]){w*=.15;break}}
-      if(f>=75)c[p[2]]+=w*(f<800?1:.6);if(f<260)b[p[2]]+=w}
+      if(f>=150)c[p[2]]+=w*(f<800?1:.6);if(f<260)b[p[2]]+=w}
     out.push({t:(o+N/2)/rate,c,b,e:10*Math.log10(e/N+1e-20)})}
   return out;
 }
@@ -401,11 +401,24 @@ function onsetEnv(m){const hop=Math.round(SR*.01),n=Math.floor(m.length/hop),e=n
   for(let h=0;h<n;h++){let s=0;const o=h*hop;for(let i=0;i<hop;i++){const v=m[o+i];s+=v*v}e[h]=Math.log(s+1e-9)}
   for(let i=1;i<n;i++)on[i]=Math.max(0,e[i]-e[i-1]);return on}
 function beatGrid(on,bpm0,dur){
+  bpm0=clamp(bpm0,40,240);
   let best={s:-1};const n=on.length;
   for(let bpm=bpm0-.8;bpm<=bpm0+.8;bpm+=.02){const p=6000/bpm;for(let ph=0;ph<p;ph+=1){let s=0;for(let t=ph;t<n;t+=p)s+=on[Math.round(t)]||0;if(s>best.s)best={s,bpm,ph}}}
   const beat=60/best.bpm,beats=[];for(let t=best.ph/100;t<dur;t+=beat)beats.push(t);
   if(beats.length<2)beats.push(beats[0]+beat);
   return{bpm:best.bpm,beats};
+}
+/* tempo octave check from the drum pattern: backbeat snare should sit on beats, kick+snare should not skip every other beat */
+async function bandOn(m,type,f,q){const y=await renderChain(mkBuf([m]),1,(ctx,src)=>{const a=bq(ctx,type,f,q),b=bq(ctx,type,f,q);src.connect(a);a.connect(b);return b});return onsetEnv(y.getChannelData(0))}
+function foldOn(env,beats,frac){let s=0,n=0;for(let i=0;i+1<beats.length;i++){const t=beats[i]+frac*(beats[i+1]-beats[i]),c=Math.round(t*100);let m=0;for(let k=c-2;k<=c+2;k++)if(env[k]>m)m=env[k];s+=m;n++}return n?s/n:0}
+function parity(env,beats){const p=[0,0];for(let i=0;i<beats.length;i++){const c=Math.round(beats[i]*100);let m=0;for(let k=c-2;k<=c+2;k++)if(env[k]>m)m=env[k];p[i%2]+=m}return p}
+function tempoOctave(on,kick,snare,grid,dur){
+  const b=grid.beats,sOn=foldOn(snare,b,0),sOff=foldOn(snare,b,.5),kOn=foldOn(kick,b,0),kOff=foldOn(kick,b,.5);
+  const r=(x,y)=>x/(y+1e-9);
+  if(grid.bpm*2<=200&&((r(sOff,sOn)>1.2&&r(kOn,kOff)>1.15)||(r(kOff,kOn)>1.2&&r(sOn,sOff)>1.15)))return{...beatGrid(on,grid.bpm*2,dur),why:'double'};
+  const ks=kick.map((v,i)=>v+(snare[i]||0)),pr=parity(ks,b),hi=Math.max(...pr),lo=Math.min(...pr);
+  if(grid.bpm/2>=60&&hi>3*lo&&hi>0){const keep=pr[0]>=pr[1]?0:1,beats=b.filter((_,i)=>i%2===keep);if(beats.length>=2)return{bpm:grid.bpm/2,beats,why:'half'}}
+  return grid;
 }
 function chordName(r,q){return NOTE[r]+(q?'m':'')}
 function detectChords(fr,beats,key){
@@ -418,7 +431,9 @@ function detectChords(fr,beats,key){
     bc.push({c,b,e})}
   const dia=new Set();const rel=key.mode==='maj'?key.tonic:(key.tonic+3)%12;[[0,0],[2,1],[4,1],[5,0],[7,0],[9,1]].forEach(([d,q])=>dia.add(((rel+d)%12)*2+q));
   const S=25,em=bc.map(({c,b,e})=>{const sc=new Float32Array(S);const nc=Math.sqrt(c.reduce((a,v)=>a+v*v,0))+1e-9,bm=Math.max(...b)+1e-9;
-    for(let r=0;r<12;r++)for(let q=0;q<2;q++){const tp=[r,(r+(q?3:4))%12,(r+7)%12];let s=0;for(const p of tp)s+=c[p];s/=nc*Math.sqrt(3);s+=.4*b[r]/bm;if(dia.has(r*2+q))s+=.06;sc[r*2+q]=s}
+    for(let r=0;r<12;r++)for(let q=0;q<2;q++){const th=(r+(q?3:4))%12,fi=(r+7)%12,tp=[r,th,fi];let s=0;for(const p of tp)s+=c[p];s/=nc*Math.sqrt(3);
+      for(const sev of q?[10]:[11,10]){const p7=(r+sev)%12;const s7=(c[r]+c[th]+c[fi]+c[p7])/(nc*2)*.97;if(s7>s)s=s7}
+      s+=.4*(b[r]+.55*b[th]+.35*b[fi])/bm;if(dia.has(r*2+q))s+=.06;sc[r*2+q]=s}
     sc[24]=e<-55?2:.35;return sc});
   const pen=.18,dp=[em[0].slice()],bk=[];
   for(let i=1;i<nb;i++){const prev=dp[i-1];let bi=0;for(let s=1;s<S;s++)if(prev[s]>prev[bi])bi=s;const cur=new Float32Array(S),bb=new Int16Array(S);
@@ -443,7 +458,7 @@ function sabiBars(mono,beats,phase){
 /* ---------- pitch: YIN tracking / scale correction / harmony / TD-PSOLA ---------- */
 const PW=320,PH=96;
 function yin(x,actDb){
-  const tmin=12,tmax=160,nf=Math.max(0,Math.floor((x.length-PW-tmax)/PH)+1),f0=new Float32Array(nf),d=new Float32Array(tmax+1);
+  const tmin=8,tmax=160,nf=Math.max(0,Math.floor((x.length-PW-tmax)/PH)+1),f0=new Float32Array(nf),d=new Float32Array(tmax+1);
   for(let i=0;i<nf;i++){const o=i*PH;let e=0;for(let j=0;j<PW;j++)e+=x[o+j]*x[o+j];if(10*Math.log10(e/PW+1e-20)<actDb)continue;
     for(let t=1;t<=tmax;t++){let s=0;const ot=o+t;for(let j=0;j<PW;j++){const v=x[o+j]-x[ot+j];s+=v*v}d[t]=s}
     let run=0;d[0]=1;for(let t=1;t<=tmax;t++){run+=d[t];d[t]=d[t]*t/(run+1e-20)}
@@ -476,7 +491,9 @@ function tuneCurve(f0,scale,amt,speed,chordFn){
     const T=snapChord(med,scale,tones);for(let k=a;k<=b;k++)tgt[k]=T}
   const drift=Math.min(1,speed*2),kero=Math.max(0,(speed-.5)*2),raw=new Float32Array(n);let nb=0,na=0,nc=0;
   for(let i=0;i<n;){if(isNaN(tgt[i])){i++;continue}let j=i;while(j+1<n&&tgt[j+1]===tgt[i])j++;
-    const T=tgt[i],v=[];for(let k=i;k<=j;k++)v.push(m[k]);v.sort((a,b)=>a-b);const med=v[v.length>>1];
+    const T=tgt[i];let v=[];for(let k=i+1;k<=j;k++)if(Math.abs(m[k]-m[k-1])<.06)v.push(m[k]);
+    if(v.length<3){v=[];for(let k=i+Math.floor((j-i)*.4);k<=j-Math.floor((j-i)*.15);k++)v.push(m[k])}
+    v.sort((a,b)=>a-b);const med=v[v.length>>1];
     for(let k=i;k<=j;k++){let ss=0,sc=0;for(let q=Math.max(i,k-w);q<=Math.min(j,k+w);q++){ss+=m[q];sc++}const nat=(T-med)+drift*(med-ss/sc);raw[k]=amt*((1-kero)*nat+kero*(T-m[k]))}
     if(j-i>=4){const u=[];for(let k=i;k<=j;k++)u.push(m[k]+raw[k]);u.sort((a,b)=>a-b);nb+=Math.abs(med-T);na+=Math.abs(u[u.length>>1]-T);nc++}
     i=j+1}
@@ -667,7 +684,8 @@ async function analyze(){
   const inst=S.src.inst,voc=S.src.vocal,T=8;
   prog(1/T,'オケの音量とテンポを測っています…');await tick();
   const iSt=toStereo(inst),iL=await lufs(iSt);if(iL<-60)throw new Error('オケがほぼ無音です');const iPk=dB(peakOf(iSt)),iMono=toMono(inst),tempo=detectBPM(iMono);
-  const grid=beatGrid(onsetEnv(iMono),tempo.bpm,inst.duration);
+  const on0=onsetEnv(iMono),g0=beatGrid(on0,tempo.bpm,inst.duration);
+  const grid=tempoOctave(on0,await bandOn(iMono,'lowpass',150,.7),await bandOn(iMono,'bandpass',2500,.6),g0,inst.duration);
   prog(2/T,'キーとコードを読み取っています…');await tick();
   const fr=await W('chroma',await down12(iMono),12000),key0=detectKey(fr);let chords=detectChords(fr,grid.beats,key0);
   const key=chordKey(chords.segs,key0);if(key.tonic!==key0.tonic||key.mode!==key0.mode)chords=detectChords(fr,grid.beats,key);
@@ -677,14 +695,15 @@ async function analyze(){
   const vhp=(await renderChain(mkBuf([vm.map(s=>s*v.trim)]),1,(ctx,src)=>{const a=bq(ctx,'highpass',75,.54),b=bq(ctx,'highpass',75,1.31);src.connect(a);a.connect(b);return b})).getChannelData(0);
   const f0=await W('yin',await down12(vhp),v.p90-30);
   let h=null;if(S.src.harm)h=await analyzeVoice(toMono(S.src.harm));
-  const form=songForm(iMono,grid.beats,chords.phase,chords.path,f0);
+  const form=songForm(iMono,grid.beats,chords.phase,chords.path,f0,await bandOn(iMono,'highpass',6000,.7));
+  const key2=refineMode(key,chords.segs,form.sections,f0);if(key2.tonic!==key.tonic||key2.mode!==key.mode){Object.assign(key,key2)}
   const sabi=form.hasSabi?{bars:form.bars,on:form.barName.map(n=>n==='サビ')}:sabiBars(iMono,grid.beats,chords.phase);
   const vf=[];for(const q of f0)if(q>0)vf.push(69+12*Math.log2(q/440));vf.sort((a,b)=>a-b);
   if(vf.length>20){const lo=vf[Math.floor(vf.length*.05)],hi=vf[Math.floor(vf.length*.95)];v.range={lo,hi};v.hpfRule=true;v.hpf=clamp(Math.round(440*Math.pow(2,(lo-69)/12)*.75/5)*5,70,160)}
   const crest=iPk-iL,bpm=Math.round(grid.bpm);
   let style='pop';
   if(bpm<=88||(key.mode==='min'&&bpm<=96))style='ballad';else if(bpm>=150)style='anison';else if(crest<11&&bpm>=125)style='rock';
-  return{inst:{L:iL,pk:iPk,crest,bpm,bpmExact:grid.bpm,len:inst.duration},v,h,style,music:{key,beats:grid.beats,chords:chords.segs,phase:chords.phase,sabi,form},f0,vm,instLv:blocksDb(iMono,10)};
+  return{inst:{L:iL,pk:iPk,crest,bpm,bpmExact:grid.bpm,len:inst.duration},v,h,style,music:{key,beats:grid.beats,chords:chords.segs,phase:chords.phase,path:chords.path,sabi,form},f0,vm,instLv:blocksDb(iMono,10)};
 }
 function autoParams(an){
   const st=STYLES[an.style],k=an.music.key,dev=tuneCurve(an.f0,k.scale,1,0).before;
@@ -698,29 +717,70 @@ function inSabi(t){const{bars,on}=S.an.music.sabi;for(let i=0;i<bars.length;i++)
 /* ---------- music-theory mixing: form, notes, voice leading, ride, throws, breaths ---------- */
 const noteName=m=>NOTE[((Math.round(m)%12)+12)%12]+(Math.floor(Math.round(m)/12)-1);
 const fIdx=(t,n)=>clamp(Math.round((t*12000-PW/2)/PH),0,n-1);
-function songForm(iMono,beats,phase,path,f0){
+function songForm(iMono,beats,phase,path,f0,hfOn){
+  /* bars -> change points (level, drum density, voice on/off, chord-pattern novelty) -> sections -> labels */
   const bl=beats[1]-beats[0],bars=[];
   if(phase>0)bars.push({t0:0,t1:beats[phase],st:path.slice(0,phase)});
   for(let i=phase;i<beats.length;i+=4)bars.push({t0:beats[i],t1:i+4<beats.length?beats[i+4]:beats[i]+4*bl,st:path.slice(i,i+4)});
-  for(const b of bars){const s0=Math.floor(b.t0*SR),s1=Math.min(iMono.length,Math.floor(b.t1*SR));let s=0;for(let i=s0;i<s1;i+=4)s+=iMono[i]*iMono[i];b.lv=10*Math.log10(s/Math.max(1,(s1-s0)/4)+1e-20);
-    const a=fIdx(b.t0,f0.length),z=fIdx(b.t1,f0.length);let v=0;for(let i=a;i<z;i++)if(f0[i]>0)v++;b.voc=z>a?v/(z-a):0}
-  const ph=[];let i=0;if(phase>0){ph.push([bars[0]]);i=1}
-  for(;i<bars.length;i+=4)ph.push(bars.slice(i,i+4));
-  const P=ph.map(g=>{const p=g.reduce((a,b)=>a+Math.pow(10,b.lv/10),0)/g.length;return{bars:g,t0:g[0].t0,t1:g[g.length-1].t1,st:g.flatMap(b=>b.st),lv:10*Math.log10(p+1e-20),voc:g.reduce((a,b)=>a+b.voc,0)/g.length}});
-  const sim=(a,b)=>{const n=Math.max(a.length,b.length);let m=0;for(let k=0;k<Math.min(a.length,b.length);k++)if(a[k]===b[k])m++;return n?m/n:0};
-  let nid=0;P.forEach((p,j)=>{if(p.cid!==undefined)return;p.cid=nid;for(let k=j+1;k<P.length;k++)if(P[k].cid===undefined&&sim(p.st,P[k].st)>=.7)P[k].cid=nid;nid++});
-  const VP=P.filter(p=>p.voc>=.08),firstV=P.indexOf(VP[0]),lastV=P.lastIndexOf(VP[VP.length-1]);
-  const cl={};for(const p of VP){const c=cl[p.cid]||(cl[p.cid]={n:0,pw:0});c.n++;c.pw+=Math.pow(10,p.lv/10)}
-  const ids=Object.keys(cl).map(Number);ids.forEach(k=>cl[k].lv=10*Math.log10(cl[k].pw/cl[k].n));
-  const med=pct(VP.map(p=>p.lv),.5);let sabi=-1;
-  if(ids.length>1){const pool=ids.filter(k=>cl[k].n>=2).length?ids.filter(k=>cl[k].n>=2):ids;const best=pool.reduce((a,b)=>cl[b].lv>cl[a].lv?b:a);if(cl[best].lv>=med+.8||cl[best].n>=2&&cl[best].lv>=Math.max(...ids.filter(k=>k!==best).map(k=>cl[k].lv))+.5)sabi=best}
-  const aId=VP.length?VP[0].cid:-1;const pred={};
-  P.forEach((p,j)=>{if(p.cid===sabi&&p.voc>=.08&&j>0){const q=P[j-1];if(q.voc>=.08&&q.cid!==sabi&&q.cid!==aId)pred[q.cid]=(pred[q.cid]||0)+1}});
+  for(const b of bars){const s0=Math.floor(b.t0*SR),s1=Math.min(iMono.length,Math.floor(b.t1*SR));let s=0;for(let i=s0;i<s1;i+=4)s+=iMono[i]*iMono[i];b.pw=s/Math.max(1,(s1-s0)/4);b.lv=10*Math.log10(b.pw+1e-20);
+    const a=fIdx(b.t0,f0.length),z=fIdx(b.t1,f0.length);let v=0;for(let i=a;i<z;i++)if(f0[i]>0)v++;b.voc=z>a?v/(z-a):0;
+    const h0=Math.floor(b.t0*100),h1=Math.min(hfOn.length,Math.ceil(b.t1*100));let hs=0;for(let i=h0;i<h1;i++)hs+=hfOn[i];b.hf=h1>h0?hs/(h1-h0):0}
+  const top=Math.max(...bars.map(b=>b.lv));let B=bars.length;while(B>2&&bars[B-1].lv<top-35)B--;const tail=bars.length;
+  const hfMed=Math.max(1e-6,pct(bars.slice(0,B).map(b=>b.hf),.5));
+  const sim=(a,c)=>{const n=Math.min(a.length,c.length);if(!n)return 0;let m=0;for(let k=0;k<n;k++)if(a[k]===c[k])m++;return m/n};
+  const pat=b=>bars.slice(b,Math.min(B,b+4)).flatMap(x=>x.st);
+  const mdb=(a,z)=>{a=Math.max(0,a);z=Math.min(B,z);if(z<=a)return null;let p=0;for(let k=a;k<z;k++)p+=bars[k].pw;return 10*Math.log10(p/(z-a)+1e-20)};
+  const mh=(a,z)=>{a=Math.max(0,a);z=Math.min(B,z);let p=0;for(let k=a;k<z;k++)p+=bars[k].hf;return z>a?p/(z-a):0};
+  const mv=(a,z)=>{a=Math.max(0,a);z=Math.min(B,z);let p=0;for(let k=a;k<z;k++)p+=bars[k].voc;return z>a?p/(z-a):0};
+  const C=new Float32Array(B);
+  for(let b=1;b<B;b++){const L2=mdb(b,b+2),L1=mdb(b-2,b),dl=L1===null||L2===null?0:Math.abs(L2-L1);
+    const dh=Math.abs(Math.log2((mh(b,b+2)+1e-6)/(mh(b-2,b)+1e-6))),dv=Math.abs(mv(b,b+2)-mv(b-2,b))>.45?1:0,
+      von=(bars[b].voc>.12)!==(bars[b-1].voc>.12)?1:0,pn=b>=4?1-sim(pat(b),pat(b-4)):0;
+    C[b]=dl/2.5+Math.min(1.5,dh*1.4)+1.6*dv+.9*von+.8*pn}
+  const cuts=[0];
+  for(let b=2;b<B;b++){const last=cuts[cuts.length-1],run=b-last;if(run<2||B-b<2)continue;
+    const al=run%4===0?.2:run%2===0?.1:-.25,sc=C[b]+al,peak=C[b]>=C[b-1]&&(b+1>=B||C[b]>=C[b+1]);
+    if(C[b]>=1&&sc>=1.35&&(peak||C[b]>=2.5))cuts.push(b)}
+  const segs=cuts.map((b0,k)=>{const b1=k+1<cuts.length?cuts[k+1]:B;return{b0,b1,t0:bars[b0].t0,t1:bars[b1-1].t1,lv:mdb(b0,b1),hf:mh(b0,b1)/hfMed,voc:mv(b0,b1),st:bars.slice(b0,b1).flatMap(x=>x.st)}});
+  const V=segs.filter(g=>g.voc>=.12);
+  const fv=segs.indexOf(V[0]),lvI=segs.lastIndexOf(V[V.length-1]);
+  // cluster vocal sections: same chords AND similar loudness/density
+  let nid=0;for(const g of V){if(g.cid!==undefined)continue;g.cid=nid;for(const h of V)if(h.cid===undefined&&sim(g.st,h.st)>=.6&&Math.abs(g.lv-h.lv)<2.5&&Math.abs(Math.log2(g.hf/h.hf))<.7)h.cid=nid;nid++}
+  const cl={};for(const g of V){const c=cl[g.cid]||(cl[g.cid]={n:0,e:0,bars:0});c.n++;c.e+=(g.lv+3*Math.log2(g.hf+1e-6))*(g.b1-g.b0);c.bars+=g.b1-g.b0}
+  const ids=Object.keys(cl).map(Number);ids.forEach(k=>cl[k].e/=cl[k].bars);
+  let sabi=-1;
+  if(ids.length>1){let best=-1,bs=-1e9;for(const k of ids){const sc=cl[k].e+(cl[k].n>=2?1:0);if(sc>bs){bs=sc;best=k}}
+    const others=ids.filter(k=>k!==best).map(k=>cl[k].e),om=others.reduce((a,b)=>a+b,0)/others.length;
+    if(cl[best].e>=om+.8||(cl[best].n>=2&&cl[best].e>=Math.max(...others)-.5))sabi=best}
+  const aId=V.length&&V[0].cid!==sabi?V[0].cid:-1,pred={};
+  segs.forEach((g,k)=>{if(g.cid===sabi&&k>0){const q=segs[k-1];if(q.voc>=.12&&q.cid!==sabi&&q.cid!==aId)pred[q.cid]=(pred[q.cid]||0)+1}});
   const bId=Object.keys(pred).length?+Object.keys(pred).reduce((a,b)=>pred[b]>pred[a]?b:a):-1;
-  P.forEach((p,j)=>{p.name=p.voc<.08?(j<firstV?'イントロ':j>lastV?'アウトロ':'間奏'):p.cid===sabi?'サビ':p.cid===aId?'Aメロ':p.cid===bId?'Bメロ':'Cメロ'});
-  if(!VP.length)P.forEach(p=>p.name='間奏');
-  const sections=[];for(const p of P){const l=sections[sections.length-1];if(l&&l.name===p.name)l.t1=p.t1;else sections.push({name:p.name,t0:p.t0,t1:p.t1})}
-  return{sections,hasSabi:sabi>=0,bars:bars.map(b=>[b.t0,b.t1]),barName:bars.map(b=>(P.find(p=>p.bars.includes(b))||{}).name)};
+  segs.forEach((g,k)=>{g.name=g.voc<.12?(k<fv||fv<0?'イントロ':k>lvI?'アウトロ':'間奏'):g.cid===sabi?'サビ':g.cid===aId?'Aメロ':g.cid===bId?'Bメロ':'Cメロ'});
+  if(!V.length)segs.forEach(g=>g.name='間奏');
+  const sections=[];for(const g of segs){const l=sections[sections.length-1];if(l&&l.name===g.name)l.t1=g.t1;else sections.push({name:g.name,t0:g.t0,t1:g.t1})}
+  if(tail>B&&segs.length)segs[segs.length-1].b1=tail;
+  const barName=bars.map((_,i)=>(segs.find(g=>i>=g.b0&&i<g.b1)||{}).name);
+  return{sections,hasSabi:sabi>=0,bars:bars.map(b=>[b.t0,b.t1]),barName};
+}
+/* major vs relative minor from structural cues: openings, section starts, final chord, the minor key's major V, melody endings */
+function refineMode(key,segs,sections,f0){
+  const rel=key.mode==='maj'?key.tonic:(key.tonic+3)%12,mi=(rel+9)%12,ch=segs.filter(c=>c.root>=0);if(ch.length<3)return key;
+  const at=t=>ch.find(c=>c.t0<=t+.05&&t+.05<c.t1)||null,isI=c=>c&&c.root===rel&&!c.q,isi=c=>c&&c.root===mi&&c.q;
+  let M=0,m=0;const tot=ch.reduce((a,c)=>a+c.t1-c.t0,0);
+  for(const c of ch){if(isI(c))M+=4*(c.t1-c.t0)/tot;if(isi(c))m+=4*(c.t1-c.t0)/tot}
+  if(isI(ch[0]))M+=1.5;if(isi(ch[0]))m+=1.5;
+  const L=ch[ch.length-1];if(isI(L))M+=1;if(isi(L))m+=1;
+  const fv=sections.find(x=>!['イントロ','間奏','アウトロ'].includes(x.name));if(fv){const c=at(fv.t0);if(isI(c))M+=2;if(isi(c))m+=2}
+  for(const x of sections){const c=at(x.t0);if(isI(c))M+=.7;if(isi(c))m+=.7}
+  const v5=(mi+7)%12;if(ch.filter(c=>c.root===v5&&!c.q).reduce((a,c)=>a+c.t1-c.t0,0)>=2*(ch[0].t1-ch[0].t0)/Math.max(1,Math.round((ch[0].t1-ch[0].t0)/.5)))m+=1.2;
+  // melody: notes that end phrases
+  const n=f0.length,hop=PH/12000;let me=0,mm=0;
+  for(let i=0;i<n;){if(!(f0[i]>0)){i++;continue}let j=i;while(j+1<n&&f0[j+1]>0)j++;let k=j+1;while(k<n&&!(f0[k]>0))k++;
+    if((j-i)*hop>.25&&(k-j)*hop>.3){const v=[];for(let q=Math.max(i,j-Math.round(.2/hop));q<=j;q++)v.push(69+12*Math.log2(f0[q]/440));v.sort((a,b)=>a-b);const pc=((Math.round(v[v.length>>1])%12)+12)%12;if(pc===rel)me++;if(pc===mi)mm++}
+    i=k}
+  if(me+mm>=3){M+=2*me/(me+mm);m+=2*mm/(me+mm)}
+  if(Math.abs(M-m)<.3)return key;
+  return M>m?keyObj(rel,'maj',key.r):keyObj(mi,'min',key.r);
 }
 function sectionAt(t){const s=S.an.music.form.sections;for(const x of s)if(t>=x.t0&&t<x.t1)return x.name;return''}
 function notesOf(tc){const T=tc.target,n=T.length,out=[];let i=0;
@@ -769,7 +829,7 @@ function breathTame(x,f0,an){
 function mixCurves(P){
   const b=clamp(P.bpm||120,50,240),key=b+'|'+P.offsetMs;if(S.curves&&S.curves.key===key&&S.curves.v1===S.v1)return S.curves;
   const beat=60/b,x=S.v1.x,vb=blocksDb(x,10),n=vb.length,off=P.offsetMs/1000,top=pct(vb.filter(d=>d>-50),.9);
-  const act=duckCurve(x,beat/2).v;
+  const act=duckCurve(x,beat/2).v.subarray(0,n);
   const ib=S.an.instLv,win=Math.round(2*beat/.01),ip=new Float64Array(ib.length+1);for(let i=0;i<ib.length;i++)ip[i+1]=ip[i]+Math.pow(10,ib[i]/10);
   const instS=i=>{const a=clamp(i-win,0,ib.length),z=clamp(i+win,0,ib.length);return z>a?10*Math.log10((ip[z]-ip[a])/(z-a)+1e-20):-90};
   let im=0,ic=0;for(let i=0;i<n;i++)if(vb[i]>top-24){const ti=Math.round(i+off/.01);if(ti>=0&&ti<ib.length){im+=instS(ti);ic++}}im=ic?im/ic:0;
@@ -848,7 +908,7 @@ function buildGraph(ctx,P,live){
   N.start=(t0,p)=>{
     for(const s of N.srcs){const src=ctx.createBufferSource();src.buffer=s.buf;src.connect(s.node);s.src=src;const rel=s.o-p;
       if(rel>=0)src.start(t0+rel);else if(-rel<s.buf.duration)src.start(t0,-rel)}
-    const i0=Math.max(0,Math.floor((p-vo)/.01)),st=t0+Math.max(0,vo-p),n=CV.act.length;
+    const i0=Math.max(0,Math.floor((p-vo)/.01)),st=t0+Math.max(0,vo-p),n=Math.min(CV.act.length,CV.ride.length,CV.rev.length,CV.thr.length);
     const sch=(param,fn)=>{if(i0>=n-1)return;const c=new Float32Array(n-i0);for(let i=0;i<c.length;i++)c[i]=fn(i0+i);param.setValueAtTime(c[0],0);param.setValueCurveAtTime(c,st+.001,c.length*.01)};
     sch(rduck.gain,i=>(1-.35*CV.act[i])*CV.rev[i]);sch(dduck.gain,i=>(1-.65*CV.act[i])*CV.thr[i]);
     sch(N.ride.gain,i=>CV.ride[i]);sch(N.ieq.gain,i=>-(.5+depth*CV.act[i]));
